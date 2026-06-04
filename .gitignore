@@ -1,0 +1,26 @@
+# Python
+__pycache__/
+*.pyc
+*.pyo
+*.egg-info/
+dist/
+build/
+.egg/
+
+# IDE
+.vscode/
+.idea/
+
+# Cookie和其他敏感文件
+cookie.txt
+*.log
+
+# 虚拟环境
+.venv/
+
+# macOS
+.DS_Store
+
+# 其他
+*.swp
+*.swo
