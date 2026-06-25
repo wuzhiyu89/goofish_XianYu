@@ -470,6 +470,129 @@ class XianyuApis:
         res_json = response.json()
         return res_json
 
+    def get_order_list(self, status: str = "ALL", page: int = 1, page_size: int = 20):
+        """
+        获取订单列表
+        
+        Args:
+            status: 订单状态 - ALL/PAID/WAIT_SELLER_SEND_GOODS/SELLER_SENT_GOODS/TRADE_CLOSED
+            page: 页码
+            page_size: 每页数量
+        Returns:
+            订单列表数据
+        """
+        headers = {
+            "accept": "application/json",
+            "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "cache-control": "no-cache",
+            "content-type": "application/x-www-form-urlencoded",
+            "origin": "https://www.goofish.com",
+            "pragma": "no-cache",
+            "priority": "u=1, i",
+            "referer": "https://www.goofish.com/",
+            "sec-ch-ua": "\"Chromium\";v=\"146\", \"Not-A.Brand\";v=\"24\", \"Google Chrome\";v=\"146\"",
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": "\"Windows\"",
+            "sec-fetch-dest": "empty",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-site",
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+        }
+        
+        url = "https://h5api.m.goofish.com/h5/mtop.taobao.idle.trade.order.list/1.0/"
+        params = {
+            "jsv": "2.7.2",
+            "appKey": "34839810",
+            "t": str(int(time.time()) * 1000),
+            "sign": "",
+            "v": "1.0",
+            "type": "originaljson",
+            "accountSite": "xianyu",
+            "dataType": "json",
+            "timeout": "20000",
+            "api": "mtop.taobao.idle.trade.order.list",
+            "sessionOption": "AutoLoginOnly",
+            "spm_cnt": "a21ybx.order.0.0",
+            "spm_pre": "a21ybx.order.list.1",
+            "log_id": "order_list_001"
+        }
+        
+        data = {
+            "bizType": "idle",
+            "page": str(page),
+            "pageSize": str(page_size),
+            "status": status
+        }
+        
+        data_val = json.dumps(data, separators=(',', ':'))
+        data = {"data": data_val}
+        
+        token = self.session.cookies.get('_m_h5_tk', '').split('_')[0]
+        sign = generate_sign(params['t'], token, data_val)
+        params['sign'] = sign
+        
+        response = self.session.post(url, headers=headers, params=params, data=data)
+        return response.json()
+
+    def get_order_detail(self, order_id: str):
+        """
+        获取订单详情
+        
+        Args:
+            order_id: 订单ID
+        Returns:
+            订单详情数据
+        """
+        headers = {
+            "accept": "application/json",
+            "accept-language": "zh-CN,zh;q=0.9,en;q=0.8",
+            "cache-control": "no-cache",
+            "content-type": "application/x-www-form-urlencoded",
+            "origin": "https://www.goofish.com",
+            "pragma": "no-cache",
+            "priority": "u=1, i",
+            "referer": "https://www.goofish.com/",
+            "sec-ch-ua": "\"Chromium\";v=\"146\", \"Not-A.Brand\";v=\"24\", \"Google Chrome\";v=\"146\"",
+            "sec-ch-ua-mobile": "?0",
+            "sec-ch-ua-platform": "\"Windows\"",
+            "sec-fetch-dest": "empty",
+            "sec-fetch-mode": "cors",
+            "sec-fetch-site": "same-site",
+            "user-agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/146.0.0.0 Safari/537.36"
+        }
+        
+        url = "https://h5api.m.goofish.com/h5/mtop.taobao.idle.trade.order.detail/1.0/"
+        params = {
+            "jsv": "2.7.2",
+            "appKey": "34839810",
+            "t": str(int(time.time()) * 1000),
+            "sign": "",
+            "v": "1.0",
+            "type": "originaljson",
+            "accountSite": "xianyu",
+            "dataType": "json",
+            "timeout": "20000",
+            "api": "mtop.taobao.idle.trade.order.detail",
+            "sessionOption": "AutoLoginOnly",
+            "spm_cnt": "a21ybx.order.0.0",
+            "spm_pre": "a21ybx.order.detail.1",
+            "log_id": f"order_detail_{order_id}"
+        }
+        
+        data = {
+            "bizType": "idle",
+            "orderId": order_id
+        }
+        
+        data_val = json.dumps(data, separators=(',', ':'))
+        data = {"data": data_val}
+        
+        token = self.session.cookies.get('_m_h5_tk', '').split('_')[0]
+        sign = generate_sign(params['t'], token, data_val)
+        params['sign'] = sign
+        
+        response = self.session.post(url, headers=headers, params=params, data=data)
+        return response.json()
 
     def get_public_channel(self, title, images_info):
         headers = {

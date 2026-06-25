@@ -78,7 +78,65 @@ def load_cookie(file_path):
 def get_username_from_cookies(cookies_dict):
     return cookies_dict.get('tracknick', 'unknown_user')
 
-def process_sync_push(sync_push_package, session_history):
+def is_trade_notification(msg_data):
+    """检测是否为交易通知"""
+    # 交易通知通常包含特定字段或关键词
+    reminder_content = msg_data.get("10", {}).get("reminderContent", "")
+    reminder_title = msg_data.get("10", {}).get("reminderTitle", "")
+    
+    # 交易相关关键词
+    trade_keywords = [
+        '付款', '支付', '已买', '已付款', '支付成功', '买家已付款',
+        '已下单', '拍下', '订单', '交易', '售出', '已售出',
+        '退款', '收货', '确认收货', '取消订单'
+    ]
+    
+    content = reminder_content + reminder_title
+    for keyword in trade_keywords:
+        if keyword in content:
+            return True
+    
+    # 检查是否有订单相关字段
+    ext_data = msg_data.get("10", {}).get("ext", {})
+    if isinstance(ext_data, dict):
+        if ext_data.get("orderId") or ext_data.get("tradeStatus") or ext_data.get("tradeAction"):
+            return True
+    
+    return False
+
+def check_payment_status(order_id, xianyu=None):
+    """查询订单支付状态"""
+    if not xianyu or not order_id:
+        return None
+    
+    try:
+        order_detail = xianyu.get_order_detail(order_id)
+        if order_detail and 'data' in order_detail:
+            data = order_detail['data']
+            return {
+                'status': data.get('status', '未知'),
+                'statusText': get_status_text(data.get('status', '')),
+                'price': data.get('price', '未知'),
+                'itemTitle': data.get('item', {}).get('title', '未知商品')
+            }
+    except Exception as e:
+        print(f"[DEBUG] 查询订单状态失败: {e}")
+    
+    return None
+
+def get_status_text(status):
+    """获取订单状态文本"""
+    status_map = {
+        'PAID': '已付款',
+        'WAIT_SELLER_SEND_GOODS': '待发货',
+        'SELLER_SENT_GOODS': '已发货',
+        'TRADE_CLOSED': '已关闭',
+        'TRADE_SUCCESS': '交易成功',
+        'WAIT_BUYER_CONFIRM_GOODS': '待收货',
+    }
+    return status_map.get(status, status)
+
+def process_sync_push(sync_push_package, session_history, xianyu=None):
     if 'data' not in sync_push_package:
         print("[DEBUG] syncPushPackage无data字段")
         return
@@ -125,13 +183,32 @@ def process_sync_push(sync_push_package, session_history):
                     cid_raw = msg_data.get("2", "")
                     cid = cid_raw.split('@')[0] if cid_raw else "未知"
                     
+                    # 提取扩展字段
+                    ext_data = msg_data.get("10", {}).get("ext", {})
+                    if isinstance(ext_data, str):
+                        try:
+                            ext_data = json.loads(ext_data)
+                        except:
+                            ext_data = {}
+                    
+                    order_id = ext_data.get('orderId', '') if isinstance(ext_data, dict) else ''
+                    trade_action = ext_data.get('tradeAction', '') if isinstance(ext_data, dict) else ''
+                    trade_status = ext_data.get('tradeStatus', '') if isinstance(ext_data, dict) else ''
+                    item_id = ext_data.get('itemId', '') if isinstance(ext_data, dict) else ''
+                    
+                    is_trade = is_trade_notification(msg_data)
+                    
                     if send_user_name != "未知" or send_message != "未知":
                         session_info = {
                             "cid": cid,
                             "user_id": send_user_id,
                             "user_name": send_user_name,
                             "last_message": send_message,
-                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
+                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S"),
+                            "is_trade": is_trade,
+                            "order_id": order_id,
+                            "trade_action": trade_action,
+                            "trade_status": trade_status
                         }
                         
                         existing = False
@@ -142,18 +219,68 @@ def process_sync_push(sync_push_package, session_history):
                                 break
                         if not existing:
                             session_history.append(session_info)
-                            
-                        print("\n" + "="*60)
-                        print("📩 收到新消息!")
-                        print("="*60)
+                        
+                        # 根据消息类型显示不同的标题
+                        if is_trade:
+                            print("\n" + "="*60)
+                            print("💰 收到交易通知!")
+                            print("="*60)
+                        else:
+                            print("\n" + "="*60)
+                            print("📩 收到新消息!")
+                            print("="*60)
+                        
                         print(f"👤 发送者: {send_user_name}")
                         print(f"🆔 用户ID: {send_user_id}")
                         print(f"💬 会话ID (CID): {cid}")
                         print(f"📝 消息内容: {send_message}")
+                        
+                        # 显示交易相关信息
+                        if is_trade:
+                            print("-"*60)
+                            print("💳 交易信息:")
+                            
+                            if order_id:
+                                print(f"   订单号: {order_id}")
+                            
+                            if trade_action:
+                                action_map = {
+                                    'PAY': '买家付款',
+                                    'BUYER_CONFIRM': '买家确认收货',
+                                    'SELLER_DELAY_CONFIRM': '卖家延迟确认',
+                                    'TRADE_CLOSED': '交易关闭',
+                                    'MODIFY_PRICE': '修改价格',
+                                    'BUY_NOW': '立即购买',
+                                    'RE_PURCHASE': '再次购买'
+                                }
+                                print(f"   交易动作: {action_map.get(trade_action, trade_action)}")
+                            
+                            if trade_status:
+                                print(f"   交易状态: {get_status_text(trade_status)}")
+                            
+                            if item_id:
+                                print(f"   商品ID: {item_id}")
+                            
+                            # 如果是付款相关，尝试查询订单详情
+                            if trade_action == 'PAY' and order_id and xianyu:
+                                print("\n   🔍 正在查询订单支付状态...")
+                                order_info = check_payment_status(order_id, xianyu)
+                                if order_info:
+                                    print(f"   ✅ 查询成功:")
+                                    print(f"      订单状态: {order_info['statusText']}")
+                                    print(f"      商品名称: {order_info['itemTitle']}")
+                                    print(f"      订单金额: {order_info['price']}")
+                                else:
+                                    print(f"   ⚠️  无法查询订单详情（可能需要登录或网络问题）")
+                        
                         print("="*60)
                         print(f"\n📊 当前已监听到 {len(session_history)} 个会话:")
+                        trade_count = sum(1 for s in session_history if s.get('is_trade'))
+                        if trade_count > 0:
+                            print(f"   (其中 {trade_count} 个为交易通知)")
                         for i, s in enumerate(session_history, 1):
-                            print(f"   {i}. [{s['user_name']}] CID={s['cid']}")
+                            prefix = "💰" if s.get('is_trade') else "💬"
+                            print(f"   {i}. {prefix} [{s['user_name']}] CID={s['cid']}")
                         print()
                     else:
                         print("[DEBUG] 消息字段不完整，跳过")
@@ -355,9 +482,9 @@ async def run_websocket(xianyu, device_id, session_history):
                     if isinstance(body, list):
                         for item in body:
                             if isinstance(item, dict) and 'syncPushPackage' in item:
-                                process_sync_push(item['syncPushPackage'], session_history)
+                                process_sync_push(item['syncPushPackage'], session_history, xianyu)
                     elif isinstance(body, dict) and 'syncPushPackage' in body:
-                        process_sync_push(body['syncPushPackage'], session_history)
+                        process_sync_push(body['syncPushPackage'], session_history, xianyu)
                     else:
                         print(f"[DEBUG] body格式不匹配: {type(body)}")
                             
