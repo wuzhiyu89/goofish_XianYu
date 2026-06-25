@@ -12,6 +12,7 @@ build/
 .idea/
 
 # Cookie和其他敏感文件
+cookie/
 cookie.txt
 *.log
 

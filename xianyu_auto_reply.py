@@ -23,7 +23,8 @@ from utils.goofish_utils import (
 from auto_reply import AutoReplyHandler
 
 # Cookie保存路径
-COOKIE_FILE_PATH = r'C:\Users\wzy886\Desktop\cookie.txt'
+COOKIE_FILE_PATH = r'.\cookie\cookie.txt'
+Path(COOKIE_FILE_PATH).parent.mkdir(parents=True, exist_ok=True)
 
 def main():
     print("\n" + "="*50)
@@ -158,7 +159,7 @@ async def run_websocket_with_reply(xianyu, device_id, my_user_id, session_histor
     reply_handler = AutoReplyHandler(my_user_id=my_user_id)
     
     try:
-        async with websockets.connect(base_url, extra_headers=headers) as websocket:
+        async with websockets.connect(base_url, additional_headers=headers) as websocket:
             # 初始化连接
             data = xianyu.get_token()
             token = data['data']['accessToken'] if 'data' in data and 'accessToken' in data['data'] else ''

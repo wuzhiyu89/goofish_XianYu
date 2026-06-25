@@ -190,6 +190,8 @@ def qrcode_login(poll_interval: float = 3.0, timeout: float = 120.0,
             sys.stdout.buffer.flush()
         except ImportError:
             print('[qrcode_login] pip install qrcode to show QR in terminal')
+        except Exception as _e:
+            print(f'[qrcode_login] QR print error: {_e}')
 
     # ── 4. 轮询扫码状态 ──
     query_url = 'https://passport.goofish.com/newlogin/qrcode/query.do'
