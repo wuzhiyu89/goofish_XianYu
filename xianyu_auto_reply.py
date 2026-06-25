@@ -1,7 +1,7 @@
 """
 闲鱼消息助手 - 带自动回复功能
 功能：
-1. 扫码登录 / 加载已保存的Cookie
+1. 多用户Cookie管理 / 扫码登录
 2. 实时消息监听
 3. 自动回复（排除自己发送的消息）
 4. 关键词匹配回复
@@ -10,6 +10,7 @@ import asyncio
 import json
 import base64
 import time
+import re
 from pathlib import Path
 
 from loguru import logger
@@ -22,14 +23,170 @@ from utils.goofish_utils import (
 )
 from auto_reply import AutoReplyHandler
 
-# Cookie保存路径
-COOKIE_FILE_PATH = r'.\cookie\cookie.txt'
-Path(COOKIE_FILE_PATH).parent.mkdir(parents=True, exist_ok=True)
+COOKIE_DIR_PATH = r'.\cookie'
+Path(COOKIE_DIR_PATH).mkdir(parents=True, exist_ok=True)
+
+def get_saved_users():
+    users = []
+    cookie_dir = Path(COOKIE_DIR_PATH)
+    if not cookie_dir.exists():
+        return users
+    
+    pattern = re.compile(r'^(.+)_(\d{13})\.json$')
+    
+    for file in cookie_dir.glob('*.json'):
+        match = pattern.match(file.name)
+        if match:
+            username = match.group(1)
+            login_time = match.group(2)
+            try:
+                login_datetime = time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(int(login_time) / 1000))
+            except:
+                login_datetime = '未知时间'
+            
+            users.append({
+                'username': username,
+                'login_time': login_time,
+                'login_datetime': login_datetime,
+                'file_path': str(file)
+            })
+    
+    return sorted(users, key=lambda x: x['login_time'], reverse=True)
+
+def save_cookie(username, cookies_dict):
+    timestamp = int(time.time() * 1000)
+    filename = f'{username}_{timestamp}.json'
+    file_path = Path(COOKIE_DIR_PATH) / filename
+    
+    cookie_list = [{"name": k, "value": v} for k, v in cookies_dict.items()]
+    with open(file_path, 'w', encoding='utf-8') as f:
+        json.dump(cookie_list, f, indent=4, ensure_ascii=False)
+    
+    old_files = list(Path(COOKIE_DIR_PATH).glob(f'{username}_*.json'))
+    old_files.sort(reverse=True)
+    
+    for old_file in old_files[1:]:
+        old_file.unlink()
+    
+    return str(file_path)
+
+def load_cookie(file_path):
+    with open(file_path, 'r', encoding='utf-8') as f:
+        content = f.read().strip()
+    
+    cookies_list = json.loads(content)
+    cookies_dict = {cookie['name']: cookie['value'] for cookie in cookies_list}
+    
+    return cookies_dict
+
+def get_username_from_cookies(cookies_dict):
+    return cookies_dict.get('tracknick', 'unknown_user')
+
+def process_sync_push(sync_push_package, session_history, reply_handler=None, websocket=None):
+    if 'data' not in sync_push_package:
+        print("[DEBUG] syncPushPackage无data字段")
+        return
+    
+    data_list = sync_push_package['data']
+    if not isinstance(data_list, list):
+        print(f"[DEBUG] data不是列表: {type(data_list)}")
+        return
+    
+    print(f"[DEBUG] syncPushPackage包含 {len(data_list)} 条数据")
+    
+    for item in data_list:
+        try:
+            object_type = item.get('objectType')
+            biz_type = item.get('bizType')
+            data = item.get('data')
+            
+            if not data or not object_type or not biz_type:
+                print(f"[DEBUG] 数据不完整: objectType={object_type}, bizType={biz_type}, data={data is not None}")
+                continue
+            
+            print(f"[DEBUG] 处理数据: objectType={object_type}, bizType={biz_type}")
+            
+            try:
+                decoded_data = json.loads(data)
+            except:
+                try:
+                    decoded_data = decrypt(data)
+                    if isinstance(decoded_data, str):
+                        decoded_data = json.loads(decoded_data)
+                except Exception as e:
+                    print(f"[ERROR] 解密失败: {e}")
+                    continue
+            
+            if isinstance(decoded_data, dict):
+                print(f"[DEBUG] 解密后数据: {json.dumps(decoded_data, ensure_ascii=False)[:300]}...")
+                
+                if "1" in decoded_data and isinstance(decoded_data["1"], dict):
+                    msg_data = decoded_data["1"]
+                    
+                    send_user_name = msg_data.get("10", {}).get("reminderTitle", "未知")
+                    send_user_id = msg_data.get("10", {}).get("senderUserId", "未知")
+                    send_message = msg_data.get("10", {}).get("reminderContent", "未知")
+                    cid_raw = msg_data.get("2", "")
+                    cid = cid_raw.split('@')[0] if cid_raw else "未知"
+                    
+                    if send_user_name != "未知" or send_message != "未知":
+                        if reply_handler and reply_handler.is_my_message(send_user_id):
+                            print(f"⏭️  跳过自己发送的消息 (CID: {cid})")
+                            continue
+                            
+                        session_info = {
+                            "cid": cid,
+                            "user_id": send_user_id,
+                            "user_name": send_user_name,
+                            "last_message": send_message,
+                            "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
+                        }
+                        
+                        existing = False
+                        for i, s in enumerate(session_history):
+                            if s["cid"] == cid:
+                                session_history[i] = session_info
+                                existing = True
+                                break
+                        if not existing:
+                            session_history.append(session_info)
+                            
+                        print("\n" + "="*60)
+                        print("📩 收到新消息!")
+                        print("="*60)
+                        print(f"👤 发送者: {send_user_name}")
+                        print(f"🆔 用户ID: {send_user_id}")
+                        print(f"💬 会话ID (CID): {cid}")
+                        print(f"📝 消息内容: {send_message}")
+                        print("="*60)
+                        
+                        if reply_handler and websocket:
+                            reply = reply_handler.get_reply(send_message, send_user_id)
+                            if reply:
+                                print(f"\n🤖 自动回复: {reply}")
+                                asyncio.create_task(send_text_message(websocket, cid, send_user_id, reply))
+                                print("✅ 回复已发送")
+                            else:
+                                print(f"\nℹ️  无匹配规则，不自动回复")
+                            
+                        print(f"\n📊 当前已监听到 {len(session_history)} 个会话:")
+                        for i, s in enumerate(session_history, 1):
+                            print(f"   {i}. [{s['user_name']}] CID={s['cid']}")
+                        print()
+                    else:
+                        print("[DEBUG] 消息字段不完整，跳过")
+                else:
+                    print("[DEBUG] 消息格式不匹配")
+            else:
+                print(f"[DEBUG] 解密后不是字典: {type(decoded_data)}")
+                
+        except Exception as e:
+            print(f"[ERROR] 处理数据失败: {e}")
 
 def main():
     print("\n" + "="*50)
-    print("🐟 闲鱼消息助手 v2.0 - 自动回复版")
-    print("功能：扫码登录 → 保存Cookie → 监听消息 → 自动回复")
+    print("🐟 闲鱼消息助手 v2.1 - 自动回复版")
+    print("功能：多用户Cookie管理 → 扫码登录 → 监听消息 → 自动回复")
     print("="*50)
     
     xianyu = None
@@ -37,27 +194,33 @@ def main():
     my_user_id = None
     session_history = []
     
-    # 检查是否有已保存的Cookie
-    cookie_file = Path(COOKIE_FILE_PATH)
+    saved_users = get_saved_users()
     
-    if cookie_file.exists():
-        print("\n📋 检测到已保存的Cookie文件")
-        print("1. 使用已保存的Cookie")
-        print("2. 重新扫码登录")
+    if saved_users:
+        print("\n📋 检测到已保存的用户Cookie:")
+        for i, user in enumerate(saved_users, 1):
+            print(f"   {i}. {user['username']} (登录时间: {user['login_datetime']})")
+        print(f"   {len(saved_users) + 1}. 新用户扫码登录")
         
-        choice = input("\n请选择 (1/2): ").strip()
-        
-        if choice == '1':
-            # 尝试加载现有Cookie
+        while True:
+            choice = input(f"\n请选择用户 (1-{len(saved_users) + 1}): ").strip()
             try:
-                with open(COOKIE_FILE_PATH, 'r', encoding='utf-8') as f:
-                    content = f.read().strip()
-                
-                cookies_list = json.loads(content)
-                cookies_dict = {cookie['name']: cookie['value'] for cookie in cookies_list}
-                
-                print(f"\n✅ 已从文件读取Cookie: {COOKIE_FILE_PATH}")
-                print(f"解析到 {len(cookies_list)} 个Cookie")
+                choice = int(choice)
+                if 1 <= choice <= len(saved_users) + 1:
+                    break
+                else:
+                    print(f"请输入 1-{len(saved_users) + 1} 之间的数字")
+            except ValueError:
+                print("请输入有效的数字")
+        
+        if choice <= len(saved_users):
+            selected_user = saved_users[choice - 1]
+            print(f"\n🔄 正在加载用户: {selected_user['username']}")
+            
+            try:
+                cookies_dict = load_cookie(selected_user['file_path'])
+                print(f"\n✅ 已从文件读取Cookie: {selected_user['file_path']}")
+                print(f"解析到 {len(cookies_dict)} 个Cookie")
                 
                 device_id = generate_device_id(cookies_dict.get('unb', ''))
                 my_user_id = cookies_dict.get('unb', '')
@@ -65,10 +228,9 @@ def main():
                 
             except Exception as e:
                 print(f"\n⚠️  Cookie加载失败: {e}")
-                choice = '2'
+                choice = len(saved_users) + 1
     
-    if xianyu is None or choice == '2':
-        # 重新登录
+    if xianyu is None or (saved_users and choice == len(saved_users) + 1) or not saved_users:
         print("\n" + "="*50)
         print("🔐 正在进行扫码登录...")
         print("="*50)
@@ -76,19 +238,20 @@ def main():
         try:
             xianyu = qrcode_login()
             
-            # 获取Cookie字典
             cookies_dict = {}
             for c in xianyu.session.cookies:
                 if c.domain and ('.goofish.com' in c.domain or '.mmstat.com' in c.domain):
                     cookies_dict[c.name] = c.value
             
-            # 保存为JSON格式
-            cookie_list = [{"name": k, "value": v} for k, v in cookies_dict.items()]
-            with open(COOKIE_FILE_PATH, 'w', encoding='utf-8') as f:
-                json.dump(cookie_list, f, indent=4, ensure_ascii=False)
+            username = get_username_from_cookies(cookies_dict)
+            if username == 'unknown_user':
+                username = input("\n请输入该账号的用户名: ").strip() or 'unknown_user'
             
-            print(f"\n✅ Cookie已保存到: {COOKIE_FILE_PATH}")
-            print(f"保存了 {len(cookie_list)} 个Cookie")
+            saved_path = save_cookie(username, cookies_dict)
+            
+            print(f"\n✅ Cookie已保存到: {saved_path}")
+            print(f"用户名: {username}")
+            print(f"保存了 {len(cookies_dict)} 个Cookie")
             
             device_id = generate_device_id(cookies_dict.get('unb', ''))
             my_user_id = cookies_dict.get('unb', '')
@@ -97,7 +260,6 @@ def main():
             print(f"\n❌ 登录失败: {e}")
             return
     
-    # 测试Cookie
     print("\n" + "="*50)
     print("🔍 正在测试Cookie...")
     print("="*50)
@@ -117,14 +279,12 @@ def main():
         print(f"\n❌ Cookie测试失败: {e}")
         return
     
-    # 显示回复规则
     print("\n" + "="*50)
     print("📋 当前自动回复规则")
     print("="*50)
     handler = AutoReplyHandler(my_user_id=my_user_id)
     print(handler.get_rules_description())
     
-    # 启动消息监听
     print("\n是否启动消息监听和自动回复?")
     print("Y: 启动   N: 退出程序")
     
@@ -134,7 +294,6 @@ def main():
         print("\n程序退出")
         return
     
-    # 启动WebSocket监听（带自动回复）
     print("\n" + "="*50)
     print("📡 启动消息监听...")
     print("="*50)
@@ -155,12 +314,10 @@ async def run_websocket_with_reply(xianyu, device_id, my_user_id, session_histor
         "Origin": "https://www.goofish.com",
     }
     
-    # 初始化自动回复处理器
     reply_handler = AutoReplyHandler(my_user_id=my_user_id)
     
     try:
         async with websockets.connect(base_url, additional_headers=headers) as websocket:
-            # 初始化连接
             data = xianyu.get_token()
             token = data['data']['accessToken'] if 'data' in data and 'accessToken' in data['data'] else ''
             
@@ -180,7 +337,6 @@ async def run_websocket_with_reply(xianyu, device_id, my_user_id, session_histor
             }
             await websocket.send(json.dumps(msg))
             
-            # 同步状态
             current_time = int(time.time() * 1000)
             msg = {
                 "lwp": "/r/SyncStatus/ackDiff",
@@ -200,12 +356,11 @@ async def run_websocket_with_reply(xianyu, device_id, my_user_id, session_histor
             
             print("✅ WebSocket连接成功!\n")
             
-            # 监听消息
             async for message in websocket:
                 try:
                     message = json.loads(message)
+                    print(f"\n[DEBUG] 收到消息: {json.dumps(message, ensure_ascii=False)[:500]}...")
                     
-                    # 发送ACK
                     ack = {
                         "code": 200,
                         "headers": {
@@ -217,73 +372,23 @@ async def run_websocket_with_reply(xianyu, device_id, my_user_id, session_histor
                         ack["headers"]["app-key"] = message["headers"]["app-key"]
                     await websocket.send(json.dumps(ack))
                     
-                    # 解析消息
-                    try:
-                        data = message["body"]["syncPushPackage"]["data"][0]["data"]
-                        data = json.loads(data)
-                    except:
-                        try:
-                            data = decrypt(message["body"]["syncPushPackage"]["data"][0]["data"])
-                            msg_data = json.loads(data)
-                            
-                            send_user_name = msg_data["1"]["10"]["reminderTitle"]
-                            send_user_id = msg_data["1"]["10"]["senderUserId"]
-                            send_message = msg_data["1"]["10"]["reminderContent"]
-                            cid = msg_data["1"]["2"].split('@')[0]
-                            
-                            # 检查是否是自己发送的消息
-                            if reply_handler.is_my_message(send_user_id):
-                                print(f"⏭️  跳过自己发送的消息 (CID: {cid})")
-                                continue
-                            
-                            # 保存到历史
-                            session_info = {
-                                "cid": cid,
-                                "user_id": send_user_id,
-                                "user_name": send_user_name,
-                                "last_message": send_message,
-                                "timestamp": time.strftime("%Y-%m-%d %H:%M:%S")
-                            }
-                            
-                            # 检查是否已存在
-                            existing = False
-                            for i, s in enumerate(session_history):
-                                if s["cid"] == cid:
-                                    session_history[i] = session_info
-                                    existing = True
-                                    break
-                            if not existing:
-                                session_history.append(session_info)
-                            
-                            # 显示消息
-                            print("\n" + "="*60)
-                            print("📩 收到新消息!")
-                            print("="*60)
-                            print(f"👤 发送者: {send_user_name}")
-                            print(f"🆔 用户ID: {send_user_id}")
-                            print(f"💬 会话ID (CID): {cid}")
-                            print(f"📝 消息内容: {send_message}")
-                            print("="*60)
-                            
-                            # 自动回复
-                            reply = reply_handler.get_reply(send_message, send_user_id)
-                            if reply:
-                                print(f"\n🤖 自动回复: {reply}")
-                                await send_text_message(websocket, cid, send_user_id, reply)
-                                print("✅ 回复已发送")
-                            else:
-                                print(f"\nℹ️  无匹配规则，不自动回复")
-                            
-                            print(f"\n📊 当前已监听到 {len(session_history)} 个会话:")
-                            for i, s in enumerate(session_history, 1):
-                                print(f"   {i}. [{s['user_name']}] CID={s['cid']}")
-                            print()
-                            
-                        except Exception as e:
-                            pass
+                    if 'body' not in message:
+                        print("[DEBUG] 消息无body字段，跳过")
+                        continue
+                    
+                    body = message["body"]
+                    
+                    if isinstance(body, list):
+                        for item in body:
+                            if isinstance(item, dict) and 'syncPushPackage' in item:
+                                process_sync_push(item['syncPushPackage'], session_history, reply_handler, websocket)
+                    elif isinstance(body, dict) and 'syncPushPackage' in body:
+                        process_sync_push(body['syncPushPackage'], session_history, reply_handler, websocket)
+                    else:
+                        print(f"[DEBUG] body格式不匹配: {type(body)}")
                             
                 except Exception as e:
-                    pass
+                    print(f"[ERROR] 消息处理失败: {e}")
                     
     except KeyboardInterrupt:
         print("\n\n正在退出...")
@@ -299,13 +404,6 @@ async def run_websocket_with_reply(xianyu, device_id, my_user_id, session_histor
         print(f"\n❌ WebSocket连接失败: {e}")
 
 async def send_text_message(websocket, cid, toid, text):
-    """
-    发送文本消息
-    :param websocket: WebSocket连接对象
-    :param cid: 会话ID
-    :param toid: 接收者ID
-    :param text: 消息内容
-    """
     payload = {
         "contentType": 1,
         "text": {
